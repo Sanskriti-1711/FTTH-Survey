@@ -31,6 +31,7 @@ import {
   type TapeReading,
   type TapeSource,
 } from '../../lib/api/tapeMeasure';
+import { sendFrameToTapeStudio } from '../../lib/api/tapeStudio';
 import { useThemeStore } from '../../lib/stores/theme';
 import { Radius, Spacing, Type } from '../../lib/theme/colors';
 import { notify } from '../../lib/utils/dialog';
@@ -81,6 +82,16 @@ export default function TapeMeasureScreen() {
       type: asset.mimeType ?? 'image/jpeg',
     });
     setResult(null);
+    // Side channel for the Tape Studio test rig; a no-op unless the build sets
+    // EXPO_PUBLIC_TAPE_STUDIO_URL. Never blocks or fails the field flow.
+    void sendFrameToTapeStudio(
+      { uri: asset.uri, mimeType: asset.mimeType },
+      {
+        spanId: spanId || undefined,
+        spanNote: spanId ? `Span ${spanId}` : undefined,
+        elementType: elementType ?? undefined,
+      }
+    );
   };
 
   const capture = async () => {
