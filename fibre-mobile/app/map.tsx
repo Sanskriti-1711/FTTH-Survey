@@ -242,6 +242,29 @@ const IMPORT_FALLBACK_COLOR = '#FF6B6B';
 
 const IMPORT_ID_PREFIX = 'imp-';
 
+// The project store is in memory only, so /map cannot rebuild itself after a
+// web reload from state alone. The id of the last opened project is remembered
+// in browser storage so the reload reopens THAT project rather than whichever
+// one the backend happens to list first. Native has no localStorage — the
+// guards make this a no-op there, where the map is never reloaded cold.
+const LAST_PROJECT_KEY = 'fiber360.activeProjectId';
+
+function rememberActiveProjectId(projectId: string | null | undefined) {
+  try {
+    if (projectId && typeof localStorage !== 'undefined') {
+      localStorage.setItem(LAST_PROJECT_KEY, projectId);
+    }
+  } catch {}
+}
+
+function readRememberedProjectId(): string | null {
+  try {
+    return typeof localStorage !== 'undefined' ? localStorage.getItem(LAST_PROJECT_KEY) : null;
+  } catch {
+    return null;
+  }
+}
+
 // Basemaps are a matter of appearance, so the switcher shows the appearance: a
 // colour chip per basemap instead of an emoji that renders differently on every
 // device and says nothing to a screen reader.
@@ -1282,6 +1305,7 @@ export default function MapScreen() {
     layerFetchProgress,
     layerLoadFailed,
     submitSurveyCopy,
+    fetchProjects,
     isLoading: storeIsLoading,
     error: storeError,
   } = useProjectStore();
@@ -1294,6 +1318,37 @@ export default function MapScreen() {
   // The guard remembers WHICH project it fetched, not merely that it fetched
   // once: a plain boolean meant only the first project of a session ever loaded.
   const fetchAttemptedRef = useRef<string | null>(null);
+
+  // ── Restore the active project on a fresh page load ─────────────────────
+  // The project store lives in memory only. Opening /map without going through
+  // the project list first (a web reload, a bookmark, or the URL bar) therefore
+  // left `activeProject` null: the header fell back to "Survey Map", the
+  // auto-fetch below never ran because it needs a store project, and the map
+  // showed a basemap with zero layers — which reads as "the map is not
+  // loading". Reload the project list and re-open the last project this browser
+  // used (or the first one it offers) so the screen can rebuild itself.
+  const restoreAttemptedRef = useRef(false);
+
+  useEffect(() => {
+    if (storeActiveProject || restoreAttemptedRef.current) return;
+    restoreAttemptedRef.current = true;
+    (async () => {
+      if (useProjectStore.getState().projects.length === 0) {
+        await fetchProjects().catch(() => {});
+      }
+      const list = useProjectStore.getState().projects;
+      const rememberedId = readRememberedProjectId();
+      const target = list.find((p) => p.id === rememberedId) ?? list[0];
+      if (target) useProjectStore.getState().setActiveProject(target);
+      // Nothing to restore (no projects, or the list failed): leave the screen
+      // on its empty state rather than retrying the call forever.
+    })();
+  }, [storeActiveProject, fetchProjects]);
+
+  // Remember which project the engineer is working on, for the restore above.
+  useEffect(() => {
+    if (storeActiveProject) rememberActiveProjectId(storeActiveProject.id);
+  }, [storeActiveProject?.id]);
 
   useEffect(() => {
     if (
