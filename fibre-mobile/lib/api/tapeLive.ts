@@ -35,6 +35,10 @@ export interface LiveFraming {
 export interface LiveFrameResult {
   clip: LiveClipReading;
   framing: LiveFraming | null;
+  /** `tape_qwen` or `tape_reader`: which engine read this frame. */
+  engine?: string;
+  /** The model that answered, when the engine is Qwen. */
+  model?: string | null;
   elapsed_ms: number;
 }
 

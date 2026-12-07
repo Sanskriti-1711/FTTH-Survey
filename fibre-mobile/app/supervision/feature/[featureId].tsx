@@ -40,7 +40,8 @@ import {
   type FeaturePhotoData,
 } from '../../../lib/api/features';
 import { displayValue, getSupervisionFeature, lldVersionLabel } from '../../../lib/api/supervision';
-import { elementLabel, elementTypeFromName } from '../../../lib/api/aiMeasure';
+// AI measurements is off: these helpers fed only the disabled card.
+// import { elementLabel, elementTypeFromName } from '../../../lib/api/aiMeasure';
 import {
   applySpanInspection,
   inspectionProgress,
@@ -457,7 +458,8 @@ export default function SupervisionFeatureScreen() {
   const spanLayerLabel = layerName || 'Span layer';
   // The span's layer names what it is, and the estimate screen reads the same
   // name, so the tag here is exactly what that screen will assume.
-  const detectedElement = elementTypeFromName(layerName);
+  // AI measurements is off; the element tag this fed is commented out with its card.
+  // const detectedElement = elementTypeFromName(layerName);
 
   const mapCaption = spanMapLoading
     ? 'Loading layer span…'
@@ -802,8 +804,8 @@ export default function SupervisionFeatureScreen() {
           </View>
         </View>
 
-        {/* The only entry point for the AI estimate: it opens from the span it
-            measures, so the numbers belong to it. Still writes nothing. */}
+        {/* AI measurements is turned off: tape measurement is the only reading
+            path. The screen and its API stay in the tree, unused.
         <View style={[styles.card, { backgroundColor: colors.surface }]}>
           <View style={styles.cardTitleRow}>
             <Text style={[styles.cardTitle, { color: colors.textPrimary }]}>AI measurements</Text>
@@ -843,6 +845,7 @@ export default function SupervisionFeatureScreen() {
             }
           />
         </View>
+        */}
 
         {/* Tape OCR: the one path that yields a real as-built reading. */}
         <View style={[styles.card, { backgroundColor: colors.surface }]}>
@@ -851,11 +854,12 @@ export default function SupervisionFeatureScreen() {
             <Ruler size={16} stroke={colors.textTertiary} />
           </View>
           <Text style={[styles.cardHint, { color: colors.textSecondary }]}>
-            Photograph the tape lying across the span. The printed numbers are read by OCR and
-            the difference fills Actual Depth, Actual Width or Measured Length for you to confirm.
+            Photograph the tape lying across the span. The Qwen vision model reads the number at
+            the measurement point and fills Actual Depth, Actual Width or Measured Length for you
+            to confirm.
           </Text>
           <Button
-            title="Read the tape (OCR)"
+            title="Read the tape"
             variant="secondary"
             icon={<Ruler size={16} stroke={colors.primary} />}
             style={{ marginTop: Spacing.xs }}

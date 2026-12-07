@@ -18,6 +18,7 @@ import {
   type TapeMeasurementResult,
 } from '../../lib/api/tapeMeasure';
 import { frameGuide, readTapeFrame, type LiveFrameResult } from '../../lib/api/tapeLive';
+import { nextLock } from '../../lib/api/tapeLock';
 import { useThemeStore } from '../../lib/stores/theme';
 import { Radius, Spacing, Type } from '../../lib/theme/colors';
 import { notify } from '../../lib/utils/dialog';
@@ -41,6 +42,11 @@ const POLL_MS = 1800;
 // A reading older than this is marked as such: the engineer has probably moved
 // the phone since, and an unmarked stale number is a number they might trust.
 const STALE_MS = 12_000;
+// Three frames that agree are a lock: the number stops changing and the poller
+// stops asking the model. A Qwen frame costs seconds and a model call, so the
+// viewfinder must settle on a number instead of polling for ever; the crew can
+// start it again with Read again. The rule itself is in `lib/api/tapeLock.ts`,
+// where it is tested without a camera.
 
 export default function TapeLiveScreen() {
   const params = useLocalSearchParams<{
@@ -58,6 +64,10 @@ export default function TapeLiveScreen() {
   const [permission, requestPermission] = useCameraPermissions();
   const cameraRef = useRef<CameraView>(null);
   const busyRef = useRef(false);
+  // The last few usable readings, and whether they have already locked, are
+  // refs because the frame loop reads them inside its own closure.
+  const streakRef = useRef<number[]>([]);
+  const lockedRef = useRef(false);
 
   const detected = elementTypeFromName(layer);
   const dimension = detected ? TAPE_DIMENSIONS[detected][0]?.id ?? 'depth' : 'depth';
@@ -76,6 +86,9 @@ export default function TapeLiveScreen() {
   // every read is honest, and the crew is watching this while they line the
   // clip up — the number has to be there to settle onto.
   const [kept, setKept] = useState<{ mm: number; at: number } | null>(null);
+  const [locked, setLocked] = useState<{ mm: number; frames: number } | null>(null);
+  // Bumped by Read again to restart the frame loop after a lock.
+  const [epoch, setEpoch] = useState(0);
 
   // The frame loop. `takePictureAsync` is the only way to get pixels out of the
   // preview, so a "stream" here is a still every POLL_MS with the previous one
@@ -105,8 +118,15 @@ export default function TapeLiveScreen() {
         setLive(next);
         setLiveAt(Date.now());
         setPollError(null);
-        if (next.clip.usable && next.clip.reading_mm !== null) {
-          setKept({ mm: next.clip.reading_mm, at: Date.now() });
+        const mm = next.clip.usable ? next.clip.reading_mm : null;
+        if (mm !== null) setKept({ mm, at: Date.now() });
+        // Only a run of agreeing frames locks: a jump restarts the count, so
+        // the locked number can never be a single misread.
+        const step = nextLock(streakRef.current, mm);
+        streakRef.current = step.streak;
+        if (step.lock) {
+          lockedRef.current = true;
+          setLocked(step.lock);
         }
       } catch (error) {
         if (!cancelled) {
@@ -121,9 +141,10 @@ export default function TapeLiveScreen() {
 
     let timer: ReturnType<typeof setTimeout> | null = null;
     const run = async () => {
+      if (lockedRef.current) return;
       const started = Date.now();
       await tick();
-      if (cancelled) return;
+      if (cancelled || lockedRef.current) return;
       timer = setTimeout(run, Math.max(0, POLL_MS - (Date.now() - started)));
     };
     void run();
@@ -131,7 +152,21 @@ export default function TapeLiveScreen() {
       cancelled = true;
       if (timer) clearTimeout(timer);
     };
-  }, [permission?.granted, paused, elementType, dimension]);
+  }, [permission?.granted, paused, elementType, dimension, epoch]);
+
+  // Unlock the number and start the model calls again. The streak and the
+  // kept number both go: a value from before the phone moved must not be
+  // presented as if it agreed with the new frames.
+  const readAgain = () => {
+    streakRef.current = [];
+    lockedRef.current = false;
+    setLocked(null);
+    setKept(null);
+    setLive(null);
+    setLiveAt(0);
+    setPollError(null);
+    setEpoch((n) => n + 1);
+  };
 
   const capture = async () => {
     if (!cameraRef.current || measuring) return;
@@ -174,7 +209,7 @@ export default function TapeLiveScreen() {
         measurement: result.measurement,
         readings: result.readings,
         photoId: result.photo_id,
-        source: 'tape_ocr',
+        source: result.engine === 'tape_qwen' ? 'tape_qwen' : 'tape_ocr',
       });
       notify(
         'Form filled',
@@ -191,7 +226,7 @@ export default function TapeLiveScreen() {
     }
   };
 
-  const stale = live !== null && Date.now() - liveAt > STALE_MS;
+  const stale = !locked && live !== null && Date.now() - liveAt > STALE_MS;
   const usable = Boolean(live?.clip.usable);
   // A best-effort reading is still shown — that is the number the crew asked
   // for — but never in the green of a confirmed one.
@@ -200,7 +235,8 @@ export default function TapeLiveScreen() {
   // Amber, not green: a kept number is what the blade said a moment ago, not
   // what this frame says, and the two must not look alike.
   const keptAge = kept ? Math.max(0, Math.round((Date.now() - kept.at) / 1000)) : 0;
-  const keptTone = usable && !low ? '#34D399' : kept || low ? '#FBBF24' : '#F8FAFC';
+  const keptTone =
+    locked || (usable && !low) ? '#34D399' : kept || low ? '#FBBF24' : '#F8FAFC';
 
   if (!permission) {
     return (
@@ -256,11 +292,13 @@ export default function TapeLiveScreen() {
         <View style={styles.bottomPanel}>
           <View style={styles.readingRow}>
             <Text style={[styles.reading, { color: keptTone }]}>
-              {usable
-                ? `${low ? '~' : ''}${live?.clip.reading_mm} mm`
-                : kept
-                  ? `${kept.mm} mm`
-                  : '—'}
+              {locked
+                ? `${locked.mm} mm`
+                : usable
+                  ? `${low ? '~' : ''}${live?.clip.reading_mm} mm`
+                  : kept
+                    ? `${kept.mm} mm`
+                    : '—'}
             </Text>
             {measuring || (busyRef.current && !live) ? (
               <ActivityIndicator color="#FFFFFF" style={{ marginLeft: Spacing.md }} />
@@ -268,26 +306,45 @@ export default function TapeLiveScreen() {
           </View>
 
           <Text style={styles.stageLine}>
-            {usable && low
-              ? 'best effort — the blade was not fully confirmed'
-              : usable && live?.clip.label
-                ? `at the clip face · ${live.clip.divisions_to_face} div past ${live.clip.label.value}`
-              : kept
-                ? `last good ${keptAge}s ago · ${live?.clip.stage === 'blade' ? 'no tape in this frame' : `refused at ${live?.clip.stage}`}`
-                : live?.clip.stage
-                  ? live.clip.stage === 'blade'
-                    ? 'no tape in this frame'
-                    : `refused at ${live.clip.stage}`
-                  : 'looking for the tape'}
+            {locked
+              ? `locked on ${locked.frames} agreeing frames — model calls stopped`
+              : usable && low
+                ? 'best effort — the blade was not fully confirmed'
+                : usable && live?.clip.label
+                  ? `at the clip face · ${live.clip.divisions_to_face} div past ${live.clip.label.value}`
+                  : kept
+                    ? `last good ${keptAge}s ago · ${live?.clip.stage === 'blade' ? 'no tape in this frame' : `refused at ${live?.clip.stage}`}`
+                    : live?.clip.stage
+                      ? live.clip.stage === 'blade'
+                        ? 'no tape in this frame'
+                        : `refused at ${live.clip.stage}`
+                      : 'looking for the tape'}
           </Text>
 
+          {locked ? (
+            <View style={styles.lockRow}>
+              <Text style={styles.lockText}>Number locked</Text>
+              <TouchableOpacity
+                onPress={readAgain}
+                accessibilityRole="button"
+                accessibilityLabel="Read the tape again"
+              >
+                <Text style={styles.lockAction}>Read again</Text>
+              </TouchableOpacity>
+            </View>
+          ) : null}
+
           <Text style={styles.guide} numberOfLines={3}>
-            {pollError ?? guide}
+            {locked ? 'The number stopped changing. Move on, or read again.' : pollError ?? guide}
           </Text>
 
           <Text style={styles.meta}>
             {live
-              ? `${stale ? 'stale — ' : ''}read in ${live.elapsed_ms} ms · next frame when this one returns`
+              ? `${stale ? 'stale — ' : ''}read in ${live.elapsed_ms} ms · ${
+                  live.engine === 'tape_qwen'
+                    ? `Qwen VL${live.model ? ` · ${live.model}` : ''}`
+                    : 'local blade reader'
+                } · ${locked ? 'polling stopped' : 'next frame when this one returns'}`
               : 'one full server read per frame'}
           </Text>
 
@@ -389,6 +446,9 @@ const styles = StyleSheet.create({
   reading: { fontSize: 44, fontWeight: '800', letterSpacing: -1 },
   stageLine: { color: '#CBD5F5', fontSize: 13 },
   guide: { color: '#FFFFFF', fontSize: 15, fontWeight: '600', lineHeight: 20, marginTop: Spacing.xs },
+  lockRow: { flexDirection: 'row', alignItems: 'center', gap: Spacing.md, marginTop: Spacing.xs },
+  lockText: { color: '#86EFAC', fontSize: 12, fontWeight: '700' },
+  lockAction: { color: '#FFFFFF', fontSize: 12, fontWeight: '700', textDecorationLine: 'underline' },
   meta: { color: '#94A3B8', fontSize: 11, marginTop: 2 },
   resultCard: {
     backgroundColor: 'rgba(255,255,255,0.08)',

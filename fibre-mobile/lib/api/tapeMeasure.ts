@@ -87,11 +87,15 @@ export interface TapeMeasurementResult {
   notes: string;
   photo_id: string | null;
   engine: string;
+  /** The model that answered, when the engine is Qwen. */
+  model?: string | null;
+  /** The prompt version that answered, when the engine is Qwen. */
+  prompt?: string | null;
   framing?: TapeFraming | null;
 }
 
 /** Where the number came from, kept on the record so a reviewer can tell. */
-export type TapeSource = 'tape_ocr' | 'tape_typed';
+export type TapeSource = 'tape_ocr' | 'tape_qwen' | 'tape_typed';
 
 /**
  * The reading the engineer typed off the blade, or null when what they typed is

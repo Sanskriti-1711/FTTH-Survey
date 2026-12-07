@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   ScrollView,
@@ -77,6 +77,10 @@ export default function SupervisionMapScreen() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [failedLayerCount, setFailedLayerCount] = useState(0);
+  // Layers still being fetched. The screen is usable before they all land, so
+  // this drives the "still loading" note rather than the full-screen spinner.
+  const [pendingLayers, setPendingLayers] = useState(0);
+  const loadSeqRef = useRef(0);
   const [fitBounds, setFitBounds] = useState<{
     bounds: [number, number, number, number];
     padding: { top: number; right: number; bottom: number; left: number };
@@ -86,36 +90,48 @@ export default function SupervisionMapScreen() {
 
   const load = useCallback(async () => {
     if (!projectId) return;
+    const seq = ++loadSeqRef.current;
     setLoading(true);
     setError(null);
     setFailedLayerCount(0);
+    setPendingLayers(0);
+    setFeaturesByLayer({});
     try {
       const [proj, layerList] = await Promise.all([
         getProject(projectId),
         getSupervisionLayers(projectId),
       ]);
+      if (seq !== loadSeqRef.current) return;
       setProject(proj);
       setLayers(layerList);
 
-      const detail = await Promise.all(
+      // A supervision project carries a dozen layers and each one is a separate
+      // geometry response. Waiting for all of them kept the whole screen on
+      // "Loading field data…" for a minute on a slow connection, with the map
+      // — and the way into the inspection form — unreachable. Draw the map as
+      // soon as the layer list is known and paint each layer as it arrives.
+      setPendingLayers(layerList.length);
+      setLoading(false);
+
+      const allCoords: [number, number][] = [];
+      let failed = 0;
+      await Promise.all(
         layerList.map((layer) =>
           getSupervisionLayerFeatures(projectId, layer.layer_id)
-            .then((data) => ({
-              layerId: layer.layer_id,
-              features: data.features ?? [],
-              failed: false,
-            }))
-            .catch(() => ({ layerId: layer.layer_id, features: [] as Feature[], failed: true })),
+            .then((data) => ({ features: data.features ?? [], failed: false }))
+            .catch(() => ({ features: [] as Feature[], failed: true }))
+            .then((row) => {
+              if (seq !== loadSeqRef.current) return;
+              if (row.failed) failed += 1;
+              for (const feature of row.features) {
+                flattenCoords(feature.geometry, allCoords);
+              }
+              setFeaturesByLayer((prev) => ({ ...prev, [layer.layer_id]: row.features }));
+              setPendingLayers((left) => Math.max(0, left - 1));
+            }),
         ),
       );
-      const byLayer: Record<string, Feature[]> = {};
-      const allCoords: [number, number][] = [];
-      const failed = detail.filter((row) => row.failed).length;
-      for (const { layerId, features } of detail) {
-        byLayer[layerId] = features;
-        for (const feature of features) flattenCoords(feature.geometry, allCoords);
-      }
-      setFeaturesByLayer(byLayer);
+      if (seq !== loadSeqRef.current) return;
       setFailedLayerCount(failed);
 
       // A project whose layers all failed is not a project without geometry.
@@ -141,9 +157,11 @@ export default function SupervisionMapScreen() {
         });
       }
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not load supervision data');
+      if (seq === loadSeqRef.current) {
+        setError(err instanceof Error ? err.message : 'Could not load supervision data');
+      }
     } finally {
-      setLoading(false);
+      if (seq === loadSeqRef.current) setLoading(false);
     }
   }, [projectId]);
 
@@ -254,10 +272,18 @@ export default function SupervisionMapScreen() {
             fitBounds={fitBounds}
             selectedFeatureId={selected ? String(selected.feature.id) : undefined}
             onFeatureClick={handleFeatureClick}
-            emptyState={{
-              title: 'No mapped features',
-              description: 'This supervision project has no geometry importable to the map yet.',
-            }}
+            emptyState={
+              pendingLayers > 0
+                ? {
+                    title: 'Loading field data…',
+                    description: 'Drawing this project one layer at a time.',
+                  }
+                : {
+                    title: 'No mapped features',
+                    description:
+                      'This supervision project has no geometry importable to the map yet.',
+                  }
+            }
           />
 
           {/* Layer control */}
@@ -305,6 +331,23 @@ export default function SupervisionMapScreen() {
                   );
                 })}
               </ScrollView>
+            </View>
+          )}
+
+          {/* The inspection form opens from a feature, so say so while the map
+              is the whole screen and nothing has been tapped yet. */}
+          {!selected && featureCount > 0 && (
+            <View style={styles.hintBar} pointerEvents="none">
+              <Text
+                style={[
+                  styles.hintText,
+                  { color: colors.textSecondary, backgroundColor: colors.surface },
+                ]}
+              >
+                {pendingLayers > 0
+                  ? `Loading features… ${featureCount} drawn so far`
+                  : 'Tap a feature to open its inspection'}
+              </Text>
             </View>
           )}
 
@@ -431,6 +474,20 @@ const styles = StyleSheet.create({
     elevation: 3,
   },
   layerChipText: { ...Type.label, fontWeight: '600' },
+  hintBar: {
+    position: 'absolute',
+    bottom: Spacing.lg,
+    left: Spacing.lg,
+    right: Spacing.lg,
+    alignItems: 'center',
+  },
+  hintText: {
+    ...Type.meta,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: Radius.full,
+    overflow: 'hidden',
+  },
   layerPanel: {
     position: 'absolute',
     top: 88,

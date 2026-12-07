@@ -178,7 +178,10 @@ export default function TapeMeasureScreen() {
 
   const fillForm = () => {
     if (!result?.measurement) return;
-    void applyReading(result.measurement, result.readings, result.photo_id, 'tape_ocr');
+    // Qwen and tesseract answer through the same endpoint; the engine field
+    // says which one produced the number, so the record keeps the provenance.
+    const source: TapeSource = result.engine === 'tape_qwen' ? 'tape_qwen' : 'tape_ocr';
+    void applyReading(result.measurement, result.readings, result.photo_id, source);
   };
 
   const typedMeasurement = selected ? typedTapeReading(selected, typed) : null;
@@ -415,6 +418,14 @@ export default function TapeMeasureScreen() {
               <Text style={[styles.noteText, { color: colors.textSecondary }]}>{result.notes}</Text>
             </View>
 
+            <Text style={[styles.provenance, { color: colors.textTertiary }]}>
+              {result.engine === 'tape_qwen'
+                ? `Read by Qwen VL${result.model ? ` · ${result.model}` : ''}${
+                    result.prompt ? ` · ${result.prompt}` : ''
+                  }`
+                : `Read by the local blade reader${result.engine ? ` · ${result.engine}` : ''}`}
+            </Text>
+
             {result.measurement && featureId ? (
               <Button
                 title={applying ? 'Filling…' : `Fill ${result.measurement.label.toLowerCase()}`}
@@ -535,6 +546,7 @@ const styles = StyleSheet.create({
     borderTopColor: '#E5E7EB',
   },
   noteText: { ...Type.label, flex: 1, fontWeight: '400' },
+  provenance: { ...Type.meta, marginTop: Spacing.sm },
   hint: { ...Type.body },
   retakeCard: {
     borderRadius: Radius.lg,
